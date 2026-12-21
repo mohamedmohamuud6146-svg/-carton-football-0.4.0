@@ -6,15 +6,24 @@ directories:
 files:
   - dist/**/*
   - electron/**/*
+  - favicon.ico
   - package.json
 win:
+  icon: favicon.ico
   target:
-    - nsis
-  artifactName: ${productName}-Setup-${version}.${ext}
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
+  artifactName: ${productName}-Setup-${version}.${ext}
+portable:
+  artifactName: ${productName}-Portable-${version}.${ext}
 extraMetadata:
   main: electron/main.cjs

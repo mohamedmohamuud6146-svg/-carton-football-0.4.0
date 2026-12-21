@@ -1552,7 +1552,7 @@ export class FootballEngine {
   private getEffectiveSpec(): PitchSpec {
     const base = PITCH_PRESETS['11v11'];
     const tuning = getActivePatchTuning();
-    // Calibrate default goal dimensions to match the 1.24x visual player rig proportions (realistic ~1.37 height ratio)
+    // Default goal dimensions paired with the 1.04x calibrated player rig proportions for realistic broadcast sightlines
     const defaultW = 9.4;
     const defaultH = 3.15;
     return {
@@ -3896,9 +3896,20 @@ export class FootballEngine {
 
       // Guest is a thin synchronized view of Host's authoritative simulation
       if (this.lanRole === 'GUEST') {
+        const halfL = this.spec.halfL;
+        const halfW = this.spec.halfW;
         for (const p of this.players) {
           const sp = Math.hypot(p.vx, p.vz);
-          if (sp > 0.25) p.animPhase += dt * (4.5 + sp * 0.9);
+          if (sp > 0.25) {
+            p.x = Math.max(-halfL - 2, Math.min(halfL + 2, p.x + p.vx * dt * 0.85));
+            p.z = Math.max(-halfW - 2, Math.min(halfW + 2, p.z + p.vz * dt * 0.85));
+            p.animPhase += dt * (4.5 + sp * 0.9);
+          }
+        }
+        const bsp = Math.hypot(this.ball.vx, this.ball.vz);
+        if (bsp > 0.3 && !this.ball.owner) {
+          this.ball.x = Math.max(-halfL - 5, Math.min(halfL + 5, this.ball.x + this.ball.vx * dt * 0.75));
+          this.ball.z = Math.max(-halfW - 5, Math.min(halfW + 5, this.ball.z + this.ball.vz * dt * 0.75));
         }
         return;
       }
@@ -8097,7 +8108,7 @@ export class FootballEngine {
     }
   }
 
-  private stepOutfieldAI(p: SimPlayer, dt: number, diff: DifficultyParams, tempo: number, _runDecision: boolean): void {
+  private stepOutfieldAI(p: SimPlayer, dt: number, diff: DifficultyParams, tempo: number, runDecision: boolean): void {
     const isHome = p.team === 'home';
     const attackDir = isHome ? 1 : -1;
     const hasBall = this.ball.owner === p;
@@ -8127,7 +8138,9 @@ export class FootballEngine {
 
       const isCounter = this.counterAttackTimer > 0 && this.counterAttackTeam === p.team;
       const nearestOpp = this.findNearestOpponent(p);
+      const nearestMate = this.findNearestTeammate(p);
       const distNearestOpp = nearestOpp ? Math.hypot(nearestOpp.x - p.x, nearestOpp.z - p.z) : 99;
+      const distNearestMate = nearestMate ? Math.hypot(nearestMate.x - p.x, nearestMate.z - p.z) : 30;
       const pressured = distNearestOpp < 6.4;
       const isInOwnHalf = isHome ? p.x < 0 : p.x > 0;
       const isWideZone = Math.abs(p.z) > this.spec.halfW * 0.42;
@@ -8139,23 +8152,26 @@ export class FootballEngine {
       const ownGoalX = isHome ? -this.spec.halfL : this.spec.halfL;
       const ownGoalDist = Math.hypot(ownGoalX - p.x, p.z);
 
-      const decision = evaluateRoleOnBallDecision(p.brain, {
-        roleGroup: getPlayerRoleGroup(p.profile.position),
-        position: p.profile.position,
-        gkOffLineDist,
-        ownGoalDist,
-        distToGoal: distGoal,
-        distNearestOpp,
-        distNearestMate: 10,
-        isPressured: pressured,
-        isInOwnHalf,
-        isCounterAttack: isCounter,
-        isWideZone,
-        staminaPct: p.stamina,
-        scoreDiff,
-        difficulty: this.settings.difficulty,
-        hasClearShotLane,
-      });
+      const urgentDecision = distNearestOpp < 4.2 || distGoal < 22 || isCounter;
+      const decision = (runDecision || urgentDecision)
+        ? evaluateRoleOnBallDecision(p.brain, {
+            roleGroup: getPlayerRoleGroup(p.profile.position),
+            position: p.profile.position,
+            gkOffLineDist,
+            ownGoalDist,
+            distToGoal: distGoal,
+            distNearestOpp,
+            distNearestMate,
+            isPressured: pressured,
+            isInOwnHalf,
+            isCounterAttack: isCounter,
+            isWideZone,
+            staminaPct: p.stamina,
+            scoreDiff,
+            difficulty: this.settings.difficulty,
+            hasClearShotLane,
+          })
+        : null;
 
       // Challenging CPU skill cut / feint when human rushes directly at an elite dribbler
       const allowCpuSkill =
@@ -8228,13 +8244,16 @@ export class FootballEngine {
       const dx = oppGoalX - p.x;
       const dz = targetZ - p.z;
       const d = Math.hypot(dx, dz) || 1;
-      const spd = (5.7 + (p.profile.attrs.pac / 99) * 2.5) * tempo * (0.88 + diff.pressAggression * 0.14) * (isCounter ? 1.02 : 0.94);
-      p.vx = THREE.MathUtils.lerp(p.vx, (dx / d) * spd, dt * 5.8);
-      p.vz = THREE.MathUtils.lerp(p.vz, (dz / d) * spd, dt * 5.8);
+      const staminaFactor = 0.80 + (clamp(p.stamina, 0, 100) / 100) * 0.20;
+      const accelResp = clamp(4.2 + (p.profile.attrs.pac / 99) * 2.2 + (p.profile.attrs.dri / 99) * 1.4, 4.2, 8.2);
+      const turnResp = clamp(6.4 + p.physProfile.balanceStability * 4.2 + (p.profile.attrs.dri / 99) * 2.0, 6.4, 12.6);
+      const spd = (5.7 + (p.profile.attrs.pac / 99) * 2.5) * staminaFactor * tempo * (0.88 + diff.pressAggression * 0.14) * (isCounter ? 1.02 : 0.94);
+      p.vx = THREE.MathUtils.lerp(p.vx, (dx / d) * spd, clamp(dt * accelResp, 0, 1));
+      p.vz = THREE.MathUtils.lerp(p.vz, (dz / d) * spd, clamp(dt * accelResp, 0, 1));
       p.x += p.vx * dt;
       p.z += p.vz * dt;
       p.targetYaw = Math.atan2(p.vx, p.vz);
-      p.yaw = lerpAngle(p.yaw, p.targetYaw, dt * 10);
+      p.yaw = lerpAngle(p.yaw, p.targetYaw, clamp(dt * turnResp, 0, 1));
       this.clampPlayerBounds(p);
       return;
     }
@@ -8592,11 +8611,25 @@ export class FootballEngine {
     let best: SimPlayer | null = null;
     let bestD = Infinity;
     for (const o of this.players) {
-      if (o.team === p.team) continue;
+      if (o.team === p.team || o.sentOff) continue;
       const d = Math.hypot(o.x - p.x, o.z - p.z);
       if (d < bestD) {
         bestD = d;
         best = o;
+      }
+    }
+    return best;
+  }
+
+  private findNearestTeammate(p: SimPlayer): SimPlayer | null {
+    let best: SimPlayer | null = null;
+    let bestD = Infinity;
+    for (const m of this.players) {
+      if (m === p || m.team !== p.team || m.sentOff) continue;
+      const d = Math.hypot(m.x - p.x, m.z - p.z);
+      if (d < bestD) {
+        bestD = d;
+        best = m;
       }
     }
     return best;

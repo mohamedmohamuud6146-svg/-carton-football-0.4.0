@@ -13,7 +13,9 @@
     "lint:rules": "eslint firestore.rules",
     "test": "vitest run",
     "test:watch": "vitest",
-    "studio:electron": "electron electron/main.cjs --studio"
+    "studio:electron": "electron electron/main.cjs --studio",
+    "dist:win": "npm run build && npx --yes electron-builder --win nsis --x64",
+    "dist:win:portable": "npm run build && npx --yes electron-builder --win portable --x64"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

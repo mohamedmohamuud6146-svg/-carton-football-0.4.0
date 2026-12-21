@@ -40,6 +40,9 @@ export interface PlayerRig {
   nameTag: THREE.Sprite;
 }
 
+export const PLAYER_VISUAL_BASE_SCALE = 1.04;
+export const OFFICIAL_VISUAL_BASE_SCALE = 1.02;
+
 /** Realistic athletic human football player rig (12+ composite articulated parts) */
 export function buildPlayerRig(
   player: PlayerProfile,
@@ -49,14 +52,15 @@ export function buildPlayerRig(
   shadowTex: THREE.CanvasTexture,
   maxAnisotropy: number,
 ): PlayerRig {
-  const rawHeightScale = Math.max(0.92, Math.min(1.12, player.heightCm / 181));
-  const heightScale = isGK ? Math.max(1.03, Math.min(1.13, rawHeightScale * 1.04)) : rawHeightScale;
-  // Commanding broadcast scale so players read as athletic proportions across the full pitch
-  const visualBase = 1.24;
+  const rawHeightScale = Math.max(0.92, Math.min(1.10, player.heightCm / 181));
+  const heightScale = isGK ? Math.max(1.01, Math.min(1.10, rawHeightScale * 1.02)) : rawHeightScale;
+  // Balanced broadcast scale calibrated to the pitch, goal crossbar, and match officials
+  const visualBase = PLAYER_VISUAL_BASE_SCALE;
   const totalHeightScale = visualBase * heightScale;
+  const proportionalHorizontal = visualBase * (0.95 + (heightScale - 1) * 0.25);
   const phyNorm = Math.max(0, Math.min(1, (player.attrs.phy - 55) / 45));
-  const buildW = Math.max(0.94, Math.min(1.12, 0.94 + phyNorm * 0.14 + (isGK ? 0.04 : 0)));
-  const buildD = Math.max(0.94, Math.min(1.10, 0.95 + phyNorm * 0.12 + (isGK ? 0.03 : 0)));
+  const buildW = Math.max(0.94, Math.min(1.10, 0.94 + phyNorm * 0.13 + (isGK ? 0.03 : 0)));
+  const buildD = Math.max(0.94, Math.min(1.08, 0.95 + phyNorm * 0.11 + (isGK ? 0.02 : 0)));
 
   const root = new THREE.Group();
 
@@ -222,7 +226,7 @@ export function buildPlayerRig(
   });
 
   const body = new THREE.Group();
-  body.scale.set(visualBase * 0.96, totalHeightScale, visualBase * 0.96);
+  body.scale.set(proportionalHorizontal, totalHeightScale, proportionalHorizontal);
   root.add(body);
 
   // Seamless rounded Pelvis / Shorts hip contour at y=0.94
@@ -302,10 +306,10 @@ export function buildPlayerRig(
   neck.castShadow = true;
   torso.add(neck);
 
-  // Head group pivoted at neck base (counter-scaled vertically so cranium stays naturally round on all heights!)
+  // Head group pivoted at neck base (dampened counter-scale so cranium stays naturally round across all heights)
   const head = new THREE.Group();
   head.position.set(0, 0.642, 0.01);
-  head.scale.set(1, 0.96 / heightScale, 1);
+  head.scale.set(1, 0.98 / (heightScale * 0.35 + 0.65), 1);
   torso.add(head);
 
   const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.118, 22, 18), faceMat);
@@ -871,15 +875,15 @@ export function buildStadium(
   pitchMesh.receiveShadow = true;
   group.add(pitchMesh);
 
-  // Realistic low-mowed crossed grass blade tufts (0.018–0.026m height — soft turf nap, zero jagged spikes!)
-  const tuftCount = 3800;
+  // Realistic low-mowed crossed grass blade tufts (dense turf nap blended with stadium turfTint, zero jagged spikes)
+  const tuftCount = 7600;
   const bladeGeo = new THREE.BufferGeometry();
-  const bw = 0.018;
-  const bh = 0.024;
+  const bw = 0.022;
+  const bh = 0.028;
   // Two crossed, slightly bowed tapered triangles forming a natural 3D micro-tuft seated flush at y=0
   const bladePos = new Float32Array([
-    -bw, 0, 0,   bw, 0, 0,   0.003, bh, 0.004,
-    0, 0, -bw,   0, 0, bw,  -0.003, bh, 0.003,
+    -bw, 0, 0,   bw, 0, 0,   0.004, bh, 0.005,
+    0, 0, -bw,   0, 0, bw,  -0.004, bh, 0.004,
   ]);
   const bladeNormals = new Float32Array([
     0, 0.85, 0.52,  0, 0.85, 0.52,  0, 0.95, 0.31,
@@ -889,9 +893,9 @@ export function buildStadium(
   bladeGeo.setAttribute('normal', new THREE.BufferAttribute(bladeNormals, 3));
   const tuftMat = new THREE.MeshStandardMaterial({
     color: weather === 'SNOW' ? 0xdbeafe : 0xffffff,
-    roughness: weather === 'RAIN' ? 0.52 : 0.92,
+    roughness: weather === 'RAIN' ? 0.50 : 0.90,
     metalness: 0.0,
-    envMapIntensity: 0.22,
+    envMapIntensity: 0.26,
     side: THREE.DoubleSide,
   });
   const grassTufts = new THREE.InstancedMesh(bladeGeo, tuftMat, tuftCount);
@@ -900,26 +904,32 @@ export function buildStadium(
   grassTufts.receiveShadow = true;
   const tDummy = new THREE.Object3D();
   const tColor = new THREE.Color();
+  const stadiumTint = new THREE.Color(stadiumSpec?.turfTint || '#1a6b38');
   const stripeCount = 18;
   for (let i = 0; i < tuftCount; i++) {
     let gx: number;
     let gz: number;
-    const zone = i % 10;
-    if (zone < 3) {
+    const zone = i % 12;
+    if (zone < 2) {
+      // High-density goal mouths & 6-yard boxes for close-up broadcast realism
+      const side = i % 2 === 0 ? -1 : 1;
+      gx = side * (spec.halfL - Math.random() * spec.goalAreaLength * 1.45);
+      gz = (Math.random() - 0.5) * spec.goalAreaWidth * 1.15;
+    } else if (zone < 5) {
       // Dense around left & right penalty boxes
       const side = i % 2 === 0 ? -1 : 1;
-      gx = side * (spec.halfL - Math.random() * spec.penAreaLength * 1.15);
-      gz = (Math.random() - 0.5) * spec.penAreaWidth * 1.05;
-    } else if (zone < 5) {
+      gx = side * (spec.halfL - Math.random() * spec.penAreaLength * 1.18);
+      gz = (Math.random() - 0.5) * spec.penAreaWidth * 1.08;
+    } else if (zone < 7) {
       // Center circle & midfield detail
       const ang = Math.random() * Math.PI * 2;
-      const rad = Math.random() * spec.centerRadius * 1.8;
+      const rad = Math.random() * spec.centerRadius * 1.9;
       gx = Math.cos(ang) * rad;
       gz = Math.sin(ang) * rad;
     } else {
       // Across full playing turf
-      gx = (Math.random() - 0.5) * spec.length * 0.98;
-      gz = (Math.random() - 0.5) * spec.width * 0.98;
+      gx = (Math.random() - 0.5) * spec.length * 0.985;
+      gz = (Math.random() - 0.5) * spec.width * 0.985;
     }
     const stripeIdx = Math.floor(((gx + spec.halfL) / spec.length) * stripeCount);
     const isLight = stripeIdx % 2 === 1;
@@ -927,16 +937,19 @@ export function buildStadium(
       tColor.setHex(isLight ? 0x608c7c : 0x497364);
     } else if (weather === 'RAIN') {
       tColor.setHex(isLight ? 0x1d6638 : 0x144c29);
+      tColor.lerp(stadiumTint, 0.25);
     } else if (weather === 'NIGHT') {
-      tColor.setHex(isLight ? 0x21753f : 0x16592e);
+      tColor.setHex(isLight ? 0x227c42 : 0x16592e);
+      tColor.lerp(stadiumTint, 0.28);
     } else {
-      tColor.setHex(isLight ? 0x218242 : 0x176732);
+      tColor.setHex(isLight ? 0x238a46 : 0x176932);
+      tColor.lerp(stadiumTint, 0.30);
     }
-    tColor.offsetHSL((Math.random() - 0.5) * 0.018, 0, (Math.random() - 0.5) * 0.04);
+    tColor.offsetHSL((Math.random() - 0.5) * 0.018, 0, (Math.random() - 0.5) * 0.045);
     tDummy.position.set(gx, 0.0, gz);
     tDummy.rotation.set((Math.random() - 0.5) * 0.28, Math.random() * Math.PI * 2, (Math.random() - 0.5) * 0.28);
-    const hScale = 0.72 + Math.random() * 0.42;
-    tDummy.scale.set(0.85 + Math.random() * 0.5, hScale, 0.85 + Math.random() * 0.5);
+    const hScale = 0.78 + Math.random() * 0.44;
+    tDummy.scale.set(0.85 + Math.random() * 0.52, hScale, 0.85 + Math.random() * 0.52);
     tDummy.updateMatrix();
     grassTufts.setMatrixAt(i, tDummy.matrix);
     grassTufts.setColorAt(i, tColor);
@@ -1738,6 +1751,7 @@ export function buildLinesmanRig(shadowTex: THREE.CanvasTexture): LinesmanRig {
   const leftLeg = makeLeg(1);
   const rightLeg = makeLeg(-1);
 
+  root.scale.setScalar(OFFICIAL_VISUAL_BASE_SCALE);
   return { root, rightArm, leftArm, leftLeg, rightLeg, flagMesh };
 }
 
@@ -1944,6 +1958,7 @@ export function buildRefereeRig(shadowTex: THREE.CanvasTexture): RefereeRig {
   root.add(shadow);
 
   const body = new THREE.Group();
+  body.scale.setScalar(OFFICIAL_VISUAL_BASE_SCALE);
   root.add(body);
 
   const shirtMat = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.72, metalness: 0.05 });
